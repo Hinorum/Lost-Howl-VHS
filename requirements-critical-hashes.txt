@@ -365,7 +365,7 @@ greenlet==3.5.6
 #   greenlet-3.5.6-cp315-cp315t-win_arm64.whl sha256:f9fe868463ec7e1363733af77e38a5fda3e9b63940337048c945d69e0c80ff24
 #   greenlet-3.5.6.tar.gz sha256:8e67c43bdfc88d5fee6db0d3e40175b362fc95fb85f0412d233b9b203c53a575
 
-httpx==0.28.1
+httpx==0.29.0
 #   httpx-0.28.1-py3-none-any.whl sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad
 #   httpx-0.28.1.tar.gz sha256:75e98c5f16b0f35b567856f597f06ff2270a374470a5c2392242528e3e3e42fc
 
