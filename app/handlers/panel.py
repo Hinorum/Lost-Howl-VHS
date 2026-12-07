@@ -29,6 +29,7 @@ from app.models import Payout, Round, RoundStatus, WatcherState
 from app.story import store as story_store
 from app.story.bay import (
     LibraryEntry,
+    active_cassette_name,
     clear_edit_intent,
     default_cassettes_dir,
     get_edit_intent,
@@ -726,13 +727,13 @@ async def _cassette_menu_text(session) -> str:
     """Список библиотеки кассет: валидные файлы, назначение, замечания."""
     today = datetime.now(UTC).date()
     next_name = await get_next_cassette(session)
+    active_name = active_cassette_name(today, selected=next_name)
     lines = ["📼 <b>КАССЕТЫ</b>"]
     lines.append(f"Следующая: <b>{next_name}</b>" if next_name else "Следующая: —")
     entries = list_cassettes()
     if not entries:
         lines.append("Библиотека пуста: валидных кассет в каталоге нет.")
         return "\n".join(lines)
-    month_now = today.strftime("%Y-%m")
     for entry in entries:
         if entry.cassette is None:
             lines.append(
@@ -743,11 +744,12 @@ async def _cassette_menu_text(session) -> str:
         marks = []
         if entry.file_name == next_name:
             marks.append("🟢 назначена")
-        elif cassette.month == month_now:
+        if entry.file_name == active_name:
             marks.append("▶ играется")
         flags = " · " + " · ".join(marks) if marks else ""
+        month = cassette.month or "без месяца"
         lines.append(
-            f"📖 {entry.file_name} · {html_escape(cassette.title)} · {cassette.month} "
+            f"📖 {entry.file_name} · {html_escape(cassette.title)} · {month} "
             f"({len(cassette.days)} дней){flags}"
         )
         if entry.warnings:
@@ -769,8 +771,9 @@ async def _cassette_menu_text(session) -> str:
                     f"     … и ещё {total - len(shown)} (см. cassette_tool lint)"
                 )
     lines.append(
-        "\nКассета активна, когда её месяц совпал с текущим; до этого движок "
-        "играет шаблон «Путь I/II/III» (стоп на стыке месяцев)."
+        "\nКассета играется, если назначена «следующей»; иначе берётся кассета "
+        "с меткой текущего месяца или подходящая по числу дней. Месяц в файле — "
+        "только метка, календарь не проверяется."
     )
     return "\n".join(lines)
 
@@ -819,7 +822,8 @@ def _scene_text(entry: LibraryEntry, status: str = "") -> str:
     roads = " · ".join(["main"] + [fork.to for fork in cassette.switch])
     lines = [
         f"🎞 <b>Кассета: {html_escape(cassette.title)}</b>",
-        f"Файл: {entry.file_name} · {cassette.month} · {len(cassette.days)} дней",
+        f"Файл: {entry.file_name} · {cassette.month or 'без месяца'} · "
+        f"{len(cassette.days)} дней",
         f"Дороги: {html_escape(roads)}",
     ]
     if status:
@@ -842,9 +846,10 @@ async def _scene_status(entry: LibraryEntry) -> str:
     lines: list[str] = []
     async with SessionLocal() as session:
         next_name = await get_next_cassette(session)
+        active_name = active_cassette_name(today, selected=next_name)
         if entry.file_name == next_name:
             lines.append("🟢 назначена «следующей».")
-        if entry.cassette.month == today.strftime("%Y-%m"):
+        if entry.file_name == active_name:
             try:
                 road, _dates = await today_road(session, entry.cassette, today)
             except Exception:
@@ -897,7 +902,8 @@ def _delete_text(entry: LibraryEntry) -> str:
     assert cassette is not None
     return (
         f"🗑 <b>Удалить «{cassette.title}»?</b>\n"
-        f"Файл: {entry.file_name} · {cassette.month} · {len(cassette.days)} дней\n\n"
+        f"Файл: {entry.file_name} · {cassette.month or 'без месяца'} · "
+        f"{len(cassette.days)} дней\n\n"
         "Кассета уйдёт из зеркала и из строки базы — иначе она вернулась бы "
         "при следующем старте. Восстановить можно только повторным коммитом "
         "в репозиторий."

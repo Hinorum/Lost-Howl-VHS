@@ -1,8 +1,11 @@
-"""Месяц без кассеты — это месяц без сюжета, и об этом должен узнать оператор.
+"""Месяц без покрывающей кассеты — это месяц без сюжета, и об этом должен
+узнать оператор.
 
-Кассета месяца — весь сюжет месяца. Если её нет (или валидатор её отверг),
-движок тихо играет шаблоном: «День N, сцена I/II/III». Месяц сюжета просто
-исчезает, без единого сигнала — узнать можно от игроков или вообще никак.
+Кассета — весь сюжет месяца. Если нет ни одной кассеты, в которой хватает
+дней на месяц (или валидатор их отверг), движок тихо играет шаблоном:
+«День N, сцена I/II/III». Месяц сюжета просто исчезает, без единого сигнала —
+узнать можно от игроков или вообще никак. Метка `month` не важна: месяц
+покрыт, если какая-то кассета достаточно длинная.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ def test_missing_months_are_detected(tmp_path) -> None:
 
 
 def test_existing_cassette_covers_the_month(tmp_path) -> None:
-    """Есть кассета на месяц — месяц не в списке."""
+    """Есть кассета нужной длины — месяц не в списке."""
     library = tmp_path / "lib"
     library.mkdir()
     (library / "nov.json").write_text(
@@ -38,6 +41,18 @@ def test_existing_cassette_covers_the_month(tmp_path) -> None:
         _cassette_json("2026-12"), encoding="utf-8"
     )
 
+    months = bay.missing_cassette_months(date(2026, 11, 5), directory=library)
+
+    assert months == []
+
+
+def test_other_month_label_still_covers(tmp_path) -> None:
+    """Метка чужого месяца не мешает: важна только длина кассеты."""
+    library = tmp_path / "lib-label"
+    library.mkdir()
+    (library / "oct.json").write_text(_cassette_json("2026-10"), encoding="utf-8")
+
+    # Октябрьская кассета на 31 день покрывает и ноябрь (30), и декабрь (31).
     months = bay.missing_cassette_months(date(2026, 11, 5), directory=library)
 
     assert months == []

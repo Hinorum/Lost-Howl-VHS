@@ -2,11 +2,11 @@
 
 Модуль-обработчик между движком и библиотекой кассет. install_bay()
 регистрирует провайдера дня в app.core.day_provider (register_plan_provider):
-сперва спрашивает активную кассету (месяц кассеты == текущему календарному
-месяцу), есть день — подставляет его главу и три пути поверх честного payload
-движка (закон дня rule/rule_entropy неизменно считает движок из энтропии TON)
-и возвращает результат; нет — возвращает базу как есть, движок живёт
-шаблоном.
+сперва выбирает активную кассету (назначенную «следующей», иначе подходящую
+по числу дней), есть день — подставляет его главу и три пути поверх честного
+payload движка (закон дня rule/rule_entropy неизменно считает движок из
+энтропии TON) и возвращает результат; нет — возвращает базу как есть, движок
+живёт шаблоном.
 
 Слой НЕ знает про движок: реестр провайдера, якорь забега и базовый
 шаблонный день приходят из app.core и от самого движка (провайдеру
@@ -19,11 +19,11 @@
 uninstall_bay() снимает регистрацию.
 
 Библиотека — файлы *.json в app/story/cassettes/ (или STORY_CASSETTES_DIR).
-Кассета играется, только когда её месяц совпал с текущим: день = день месяца;
-на стыке месяцев активной кассеты нет — движок молчит шаблоном до появления
-кассеты нового месяца. Выбор «следующей» кассеты из библиотеки делает храните
-в /panel (ключ STORY_CASSETTE_NEXT_KEY) — он разрешает лишь конфликт, когда в
-библиотеке несколько кассет одного месяца.
+День кассеты = день календарного месяца. `month` в файле — только метка:
+кассета подходит любому месяцу, в котором достаточно дней. Выбор «следующей»
+кассеты в /panel (ключ STORY_CASSETTE_NEXT_KEY) — это и есть выбор активной
+кассеты; без выбора берётся кассета с меткой текущего месяца или первая
+подходящая по числу дней.
 
 Перемотки внутри месяца (switch кассеты) включаются по честному победителю
 движка: winner_card дня за день до развилки берётся из базы по дате opens_at.
@@ -32,6 +32,7 @@ uninstall_bay() снимает регистрацию.
 
 from __future__ import annotations
 
+import calendar
 import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -109,47 +110,90 @@ def _read_library(directory: Path | None = None) -> dict[str, Cassette]:
     return fresh
 
 
+def _month_length(day: date) -> int:
+    """Число дней календарного месяца, в котором лежит дата."""
+    return calendar.monthrange(day.year, day.month)[1]
+
+
+def _pick_cassette(
+    library: dict[str, Cassette],
+    today: date,
+    selected: str | None,
+) -> tuple[str, Cassette] | None:
+    """Имя и кассета, которая играет сегодня, или None.
+
+    Порядок выбора:
+    1. Явное назначение в /panel — оно сильнее метки месяца и длины.
+    2. Кассета с меткой текущего месяца, если в ней хватает дней.
+    3. Кассета, у которой ровно столько дней, сколько в текущем месяце.
+    4. Любая кассета, покрывающая текущий месяц по числу дней.
+    """
+    if selected:
+        for name, cassette in library.items():
+            if name == selected or cassette.cassette_id == selected:
+                return name, cassette
+    needed = _month_length(today)
+    month_key = today.strftime("%Y-%m")
+    labelled = [
+        (name, cassette)
+        for name, cassette in library.items()
+        if cassette.month == month_key and len(cassette.days) >= needed
+    ]
+    if labelled:
+        exact = [item for item in labelled if len(item[1].days) == needed]
+        return (exact or labelled)[0]
+    exact = [
+        (name, cassette)
+        for name, cassette in library.items()
+        if len(cassette.days) == needed
+    ]
+    if exact:
+        return exact[0]
+    for name, cassette in library.items():
+        if len(cassette.days) >= needed:
+            return name, cassette
+    return None
+
+
+def active_cassette_name(
+    today: date,
+    selected: str | None = None,
+    directory: Path | None = None,
+) -> str | None:
+    """Имя файла активной кассеты (см. _pick_cassette) или None."""
+    picked = _pick_cassette(_read_library(directory), today, selected)
+    return picked[0] if picked is not None else None
+
+
 def active_cassette(
     today: date,
     selected: str | None = None,
     directory: Path | None = None,
 ) -> Cassette | None:
-    """Кассета текущего месяца из библиотеки, иначе None.
+    """Кассета, которая играет сегодня, или None.
 
-    Совпадение по месяцу (YYYY-MM), не по дню: сверстниц одного месяца может
-    быть несколько (пилотная рядом с продакшн-версией) — предпочитаем
-    назначенную «следующей» в /panel (по имени файла или cassette_id),
-    иначе первую по алфавиту.
+    Месяц в файле — только метка. Жёсткое условие одно: в кассете должно
+    хватать дней на текущий месяц. Явное назначение в /panel сильнее этого
+    условия: хранитель может позвать кассету, даже если она короче месяца
+    (недостающие дни движок отыграет шаблоном).
     """
-    month = today.strftime("%Y-%m")
-    candidates = [
-        (name, cassette)
-        for name, cassette in _read_library(directory).items()
-        if cassette.month == month
-    ]
-    if not candidates:
-        return None
-    if selected:
-        for name, cassette in candidates:
-            if name == selected or cassette.cassette_id == selected:
-                return cassette
-    return candidates[0][1]
+    picked = _pick_cassette(_read_library(directory), today, selected)
+    return picked[1] if picked is not None else None
 
 
 def missing_cassette_months(
     today: date | None = None,
     directory: Path | None = None,
 ) -> list[str]:
-    """Месяцы без валидной кассеты: текущий и следующий.
+    """Месяцы, которые не покрывает ни одна валидная кассета.
 
-    Кассета месяца — это весь сюжет месяца. Если её нет (или она отвергнута
-    валидатором), движок тихо играет шаблоном: «День N, сцена I/II/III» —
-    и месяц сюжета просто исчезает, без единого сигнала. Оператор узнаёт
-    об этом от игроков («а где сюжет?»), а не из /ops.
-
-    Возвращает список месяцев-ключей («2026-11»), которых не хватает.
+    Смотрим текущий и следующий месяц. Метка `month` в файле не важна:
+    месяц считается покрытым, если в какой-то кассете достаточно дней
+    (28–31), чтобы отыграть его целиком. Так кассета на 31 день закрывает
+    любой 31-дневный месяц, а на 30 — не закрывает 31-дневный.
     """
     today = today or datetime.now(UTC).date()
+    library = _read_library(directory)
     months: list[str] = []
     year, month = today.year, today.month
     for offset in (0, 1):
@@ -159,9 +203,8 @@ def missing_cassette_months(
                 month = 1
                 year += 1
         key = f"{year:04d}-{month:02d}"
-        if not any(
-            cassette.month == key for cassette in _read_library(directory).values()
-        ):
+        needed = calendar.monthrange(year, month)[1]
+        if not any(len(cassette.days) >= needed for cassette in library.values()):
             months.append(key)
     return months
 
@@ -481,7 +524,7 @@ async def _plan_and_render(
         today,
         day_index,
         cassette.cassette_id,
-        cassette.month,
+        cassette.month or "без месяца",
         road,
         ", ".join(item.isoformat() for item in decision_dates) or "—",
     )

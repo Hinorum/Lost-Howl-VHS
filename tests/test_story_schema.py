@@ -1,8 +1,8 @@
-"""Контракт сюжетной кассеты: месяцы 28–31 день, структура, лимиты, табу.
+"""Контракт сюжетной кассеты: 28–31 день, структура, лимиты, табу.
 
-Кассета обязана описывать ровно один календарный месяц («YYYY-MM») и содержать
-ровно столько дней, сколько в этом месяце по календарю. Жёсткие ошибки
-отвергают кассету; стиль — мягкие замечания.
+Кассета — сюжет на 28–31 день; `month` — необязательная метка для людей,
+календарь и формат метки не проверяются. Жёсткие ошибки отвергают кассету;
+стиль — мягкие замечания.
 """
 
 from __future__ import annotations
@@ -49,19 +49,20 @@ def _day(index: int, **overrides) -> dict:
     return data
 
 
-def _payload(month: str, n_days: int, **overrides) -> dict:
+def _payload(month: str | None, n_days: int, **overrides) -> dict:
     payload = {
         "cassette_id": "test-kasseta",
-        "month": month,
         "title": "Тестовая кассета",
         "days": [_day(i) for i in range(1, n_days + 1)],
     }
+    if month is not None:
+        payload["month"] = month
     payload.update(overrides)
     return payload
 
 
-def test_month_lengths_28_to_31() -> None:
-    # Февраль 2027 — 28 дней, февраль 2024 (високосный) — 29, апрель — 30, январь — 31.
+def test_lengths_28_to_31_accepted() -> None:
+    # Длина кассеты — единственное жёсткое требование; метка месяца любая.
     for month, n in (
         ("2027-02", 28),
         ("2024-02", 29),
@@ -70,14 +71,14 @@ def test_month_lengths_28_to_31() -> None:
     ):
         result = validate_payload(_payload(month, n))
         assert result.cassette is not None, result.errors
-        assert result.cassette is not None
         assert len(result.cassette.days) == n
 
 
-def test_wrong_days_count_for_month_rejected() -> None:
-    result = validate_payload(_payload("2027-02", 30))
-    assert result.cassette is None
-    assert any("2027-02" in error for error in result.errors)
+def test_wrong_days_count_rejected() -> None:
+    for n in (27, 32):
+        result = validate_payload(_payload("2026-01", n))
+        assert result.cassette is None
+        assert any("допустимо 28..31" in error for error in result.errors), result.errors
 
 
 def test_duplicate_day_index_rejected() -> None:
@@ -87,9 +88,10 @@ def test_duplicate_day_index_rejected() -> None:
     assert result.cassette is None
 
 
-def test_missing_day_rejected() -> None:
-    result = validate_payload(_payload("2026-01", 29))  # в январе 31 день
-    assert result.cassette is None
+def test_month_label_does_not_limit_days() -> None:
+    """Метка «февраль» не запрещает 30 дней: календарь больше не проверяется."""
+    result = validate_payload(_payload("2027-02", 30))
+    assert result.cassette is not None, result.errors
 
 
 def test_bad_cards_positions_rejected() -> None:
@@ -100,10 +102,16 @@ def test_bad_cards_positions_rejected() -> None:
     assert any("позиции 0, 1, 2" in error for error in result.errors)
 
 
-def test_bad_month_format_rejected() -> None:
-    assert validate_payload(_payload("2026-13", 30)).cassette is None
-    assert validate_payload(_payload("okt-2026", 30)).cassette is None
-    assert validate_payload(_payload("", 30)).cassette is None
+def test_month_label_is_not_validated() -> None:
+    """`month` — подпись для людей: формат и существование не проверяются."""
+    for label in ("2026-13", "okt-2026", "", "январь"):
+        result = validate_payload(_payload(label, 30))
+        assert result.cassette is not None, result.errors
+        assert result.cassette.month == label
+    # Метку можно не указывать вовсе.
+    result = validate_payload(_payload(None, 30))
+    assert result.cassette is not None, result.errors
+    assert result.cassette.month is None
 
 
 def test_field_length_limits_rejected() -> None:
@@ -217,15 +225,15 @@ def test_style_clean_payload_no_style_warnings() -> None:
     )
 
 
-def test_day_for_matches_calendar_day() -> None:
+def test_day_for_matches_day_index() -> None:
     result = validate_payload(_payload("2026-10", 31))
     assert result.cassette is not None
     day = result.cassette.day_for(15, "main")
     assert day is not None and day.day_index == 15
-    # Последний день месяца играется (октябрь — 31 день, на 31-е число есть день).
+    # Последний день кассеты играется.
     assert result.cassette.day_for(31, "main").day_index == 31
-    # За пределами дней кассеты кассета молчит (отсев по месяцу живёт
-    # в bay.active_cassette — см. test_story_bay).
+    # За пределами дней кассеты она молчит (выбор активной кассеты —
+    # в bay.active_cassette, см. test_story_bay).
     assert result.cassette.day_for(32, "main") is None
     assert result.cassette.day_for(0, "main") is None
 

@@ -207,7 +207,7 @@ def test_apply_day_edits_fork_road(tmp_path) -> None:
 
 
 def test_apply_broken_month_keeps_file(tmp_path) -> None:
-    """Битая правка месяца не изменяет кассету (отняли день против календаря)."""
+    """Битая правка месяца не изменяет кассету (осталось 27 дней — меньше минимума)."""
     source = _write_cassette(tmp_path)
     before = source.read_bytes()
     cassette = validate_file(source).cassette

@@ -1,7 +1,8 @@
-"""Проигрыватель кассет: библиотека, активация по календарному месяцу, провайдер.
+"""Проигрыватель кассет: библиотека, выбор активной кассеты, провайдер.
 
-Кассета играется, только когда её месяц (YYYY-MM) совпал с текущим; день =
-день календарного месяца; на стыке месяцев движок молчит шаблоном. install_bay
+Месяц в файле — только метка: кассета подходит любому месяцу, в котором
+достаточно дней. Явное назначение в /panel сильнее; без него берётся кассета
+с меткой текущего месяца, затем подходящая по числу дней. install_bay
 регистрирует провайдера в rendering.plan_and_render; lifecycle зовёт ту же
 точку входа, поэтому отдельных monkeypatch-патчей нет. uninstall снимает
 регистрацию.
@@ -70,14 +71,15 @@ def _day(index: int) -> dict:
 
 
 def _write_cassette(
-    directory, file_name: str, month: str, n_days: int, cassette_id: str
+    directory, file_name: str, month: str | None, n_days: int, cassette_id: str
 ) -> None:
     payload = {
         "cassette_id": cassette_id,
-        "month": month,
         "title": f"Кассета {cassette_id}",
         "days": [_day(i) for i in range(1, n_days + 1)],
     }
+    if month is not None:
+        payload["month"] = month
     (directory / file_name).write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8"
     )
@@ -183,9 +185,10 @@ def test_install_skips_without_library_dir(tmp_path) -> None:
     assert rendering_mod.get_plan_provider() is None
 
 
-def test_active_cassette_respects_calendar_month(tmp_path) -> None:
+def test_active_cassette_uses_label_then_days(tmp_path) -> None:
     _write_cassette(tmp_path, "okt.json", "2026-10", 31, "oct-kasseta")
     _write_cassette(tmp_path, "noj.json", "2026-11", 30, "nov-kasseta")
+    # Метка текущего месяца сильнее простого совпадения длины.
     assert (
         active_cassette(date(2026, 10, 3), directory=tmp_path).cassette_id
         == "oct-kasseta"
@@ -194,8 +197,36 @@ def test_active_cassette_respects_calendar_month(tmp_path) -> None:
         active_cassette(date(2026, 11, 15), directory=tmp_path).cassette_id
         == "nov-kasseta"
     )
-    # Сентябрь: кассет на этот месяц нет — шаблон.
-    assert active_cassette(date(2026, 9, 1), directory=tmp_path) is None
+    # Сентябрь (30 дней): метки нет, но ноябрьская кассета покрывает месяц.
+    assert (
+        active_cassette(date(2026, 9, 1), directory=tmp_path).cassette_id
+        == "nov-kasseta"
+    )
+    # Февраль (28 дней): подходит любая, берём первую по алфавиту файла.
+    assert (
+        active_cassette(date(2027, 2, 1), directory=tmp_path).cassette_id
+        == "nov-kasseta"
+    )
+
+
+def test_active_cassette_without_month_uses_days(tmp_path) -> None:
+    """Метка необязательна: кассета без месяца играется по числу дней."""
+    _write_cassette(tmp_path, "bez-mesyaca.json", None, 31, "no-month")
+    assert (
+        active_cassette(date(2026, 10, 3), directory=tmp_path).cassette_id
+        == "no-month"
+    )
+
+
+def test_active_cassette_needs_enough_days(tmp_path) -> None:
+    """Короткая кассета не закрывает длинный месяц; назначение сильнее."""
+    _write_cassette(tmp_path, "korotkaya.json", None, 30, "short")
+    today = date(2026, 10, 3)  # в октябре 31 день
+    assert active_cassette(today, directory=tmp_path) is None
+    assert (
+        active_cassette(today, selected="korotkaya.json", directory=tmp_path).cassette_id
+        == "short"
+    )
 
 
 def test_selected_resolves_same_month(tmp_path) -> None:

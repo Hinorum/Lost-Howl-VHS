@@ -106,7 +106,7 @@ def test_fork_without_wire_ok() -> None:
         ),
         (
             lambda p: p["switch"][0].__setitem__("at_day", 31),
-            "за пределами месяца",
+            "за пределами кассеты",
         ),
         (
             lambda p: p["switch"][0]["days"].pop(),

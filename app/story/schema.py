@@ -3,10 +3,11 @@
 Стандарт кассеты — docs/Lost Howl VHS.md (раздел 9 «Контракт кассеты»). Ядро (bay.py) ничего
 не генерирует: единственный источник сюжета дня — валидный файл кассеты.
 
-Кассета описывает ровно один календарный месяц (поле `month`: «YYYY-MM»),
-а дней в файле — сколько в этом месяце по календарю (28–31): день месяца
-= day_index кассеты. Поля и лимиты зеркалят то, что ест движок
-(app/rounds/rendering.py::plan_and_render + _materialize_round + модели).
+Кассета — это сюжет на 28–31 день: `day_index` = номер дня, а `month` —
+необязательная метка для людей. Календарь больше не проверяется: кассета
+подходит любому месяцу, в котором достаточно дней. Поля и лимиты зеркалят
+то, что ест движок (app/rounds/rendering.py::plan_and_render +
+_materialize_round + модели).
 
 Помимо главной дороги (`days`) кассета может нести перемотки (`switch`):
 ветки месяца, включаемые честным победителем движка за день до развилки.
@@ -20,11 +21,9 @@
 
 from __future__ import annotations
 
-import calendar
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 
 from pydantic import (
@@ -88,13 +87,11 @@ TABOO_WORDS = (
     "официальн",
 )
 
-MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
-
-
-def days_in_month(month: str) -> int:
-    """Число дней календарного месяца «YYYY-MM»: 28..31 (февраль — по годам)."""
-    year, month_number = (int(part) for part in month.split("-"))
-    return calendar.monthrange(year, month_number)[1]
+# Кассета — сюжет на месяц, но месяц больше не привязан к календарю:
+# допустимая длина определяется только числом дней. 28–31 покрывает
+# любой календарный месяц, включая февраль високосного года.
+MIN_DAYS = 28
+MAX_DAYS = 31
 
 
 class CardModel(BaseModel):
@@ -209,8 +206,9 @@ def _collect_unknown(model: BaseModel, prefix: str, found: list[str]) -> None:
 
 
 class Cassette(BaseModel):
-    """Валидированная кассета месяца: месяц «YYYY-MM» + ровно N дней месяца.
+    """Валидированная кассета: необязательная метка месяца + 28–31 день.
 
+    `month` — только метка для людей: формат и календарь не проверяются.
     `days` — главная дорога (main) на весь месяц. `switch` — перемотки:
     альтернативные дороги, которые включаются, только если по итогам дня
     до развилки движок отдал нужную карту.
@@ -231,32 +229,19 @@ class Cassette(BaseModel):
 
     version: int = Field(default=1, ge=1)
     cassette_id: str = Field(min_length=1)
-    month: str
+    month: str | None = None
     title: str = Field(min_length=1)
     switch: list[SwitchModel] = Field(default_factory=list)
     days: list[DayModel]
 
-    @field_validator("month")
-    @classmethod
-    def _month_is_calendar(cls, value: str) -> str:
-        if not MONTH_RE.fullmatch(value):
-            raise ValueError("month: ожидается «YYYY-MM»")
-        year, month_number = int(value[:4]), int(value[5:7])
-        try:
-            datetime(year, month_number, 1)
-        except ValueError:
-            raise ValueError(f"несуществующий месяц: {value}") from None
-        return value
-
     @model_validator(mode="after")
-    def _days_match_month(self) -> Cassette:
-        expected = days_in_month(self.month)
-        indices = [day.day_index for day in self.days]
-        if len(indices) != expected:
+    def _days_are_consistent(self) -> Cassette:
+        expected = len(self.days)
+        if not MIN_DAYS <= expected <= MAX_DAYS:
             raise ValueError(
-                f"дней в кассете {len(indices)}, а в месяце {self.month} по календарю"
-                f" {expected} (28..31)"
+                f"дней в кассете {expected}, а допустимо {MIN_DAYS}..{MAX_DAYS}"
             )
+        indices = [day.day_index for day in self.days]
         if indices != list(range(1, expected + 1)):
             raise ValueError("day_index должны идти подряд 1..N без пропусков и дублей")
         if len(self.switch) > MAX_FORKS:
@@ -278,7 +263,7 @@ class Cassette(BaseModel):
         for fork in self.switch:
             if fork.at_day > expected:
                 raise ValueError(
-                    f"перемотка «{fork.to}»: at_day {fork.at_day} за пределами месяца "
+                    f"перемотка «{fork.to}»: at_day {fork.at_day} за пределами кассеты "
                     f"({expected} дней)"
                 )
             want = list(range(fork.at_day, expected + 1))

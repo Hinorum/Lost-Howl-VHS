@@ -212,9 +212,9 @@ async def test_persist_refuses_cassette_failing_contract(library) -> None:
     """
     name = "store-badschema-2099-11.json"
     _write_cassette(library, name, "2099-11", 30, "broken")
-    # Ломаем контракт: месяц не существует (календарь — жёсткое правило).
+    # Ломаем контракт: день повторяется, ряд day_index больше не 1..N.
     payload = json.loads((library / name).read_text(encoding="utf-8"))
-    payload["month"] = "2099-13"
+    payload["days"][1]["day_index"] = 1
     (library / name).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     assert await store.persist(name) is False

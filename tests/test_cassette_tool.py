@@ -110,7 +110,7 @@ def test_edit_card_and_chapter_survives_compile(tmp_path) -> None:
 
 
 def test_broken_scenario_rejected_without_write(tmp_path) -> None:
-    """Отняли последний день месяца → месяц не сходится с календарём: реджект, файла нет."""
+    """Убрали день, но перемотка ссылается на пропавший день: реджект, файла нет."""
     src = SHIPPED[0]
     yaml_path = _dump_yaml(tmp_path, src)
     payload = yaml.safe_load(yaml_path.read_text(encoding="utf-8-sig"))

@@ -63,10 +63,11 @@ def day_view_text(cassette: Cassette, day: int, road: str = "main") -> str:
     item = cassette.day_for(day, road)
     if item is None:
         raise ValueError(
-            f"дня {day} нет на дороге {road} (месяц {cassette.month}, "
+            f"дня {day} нет на дороге {road} "
+            f"(месяц {cassette.month or 'без месяца'}, "
             f"дней на main: {len(cassette.days)})"
         )
-    header = f"=== {cassette.month} · День {item.day_index}"
+    header = f"=== {cassette.month or 'без месяца'} · День {item.day_index}"
     if road != "main":
         header += f" · дорога {road}"
     header += " ==="
@@ -184,14 +185,18 @@ def _warnings(result: ValidationResult) -> list[str]:
     return lines
 
 
-def _derive_name(cassette: Cassette) -> str:
-    """Имя файла новой кассеты: slug из cassette_id + месяц (только имена-дорожки)."""
-    slug = "".join(
-        ch if ch.isalnum() or ch in "-_" else "-" for ch in cassette.cassette_id.lower()
+def _slug(value: str) -> str:
+    """Безопасная часть имени файла: буквы/цифры, дефис и подчёркивание."""
+    return "".join(
+        ch if ch.isalnum() or ch in "-_" else "-" for ch in value.lower()
     ).strip("-")
-    if not slug:
-        slug = "kasseta"
-    return f"{slug}-{cassette.month}.json"
+
+
+def _derive_name(cassette: Cassette) -> str:
+    """Имя файла новой кассеты: slug из cassette_id + необязательная метка месяца."""
+    slug = _slug(cassette.cassette_id) or "kasseta"
+    month = _slug(cassette.month or "")
+    return f"{slug}-{month}.json" if month else f"{slug}.json"
 
 
 def is_safe_cassette_name(file_name: str) -> bool:
@@ -203,9 +208,9 @@ def is_safe_cassette_name(file_name: str) -> bool:
     же именем — писал бы в любой путь, где нашлось одноимённое `.bak`.
 
     Требование строгое: только базовое имя, только «.json», без «..». В
-    библиотеке лежат файлы вида `cassette-YYYY-MM.json`, поэтому проверка
-    ничего не теряет. Символ «\» проверяем отдельно: на Windows он тоже
-    разделитель, а Path.name его не считает.
+    библиотеке лежат плоские файлы `*.json`, поэтому проверка ничего не
+    теряет. Символ «\» проверяем отдельно: на Windows он тоже разделитель,
+    а Path.name его не считает.
     """
     if not file_name or file_name != Path(file_name).name:
         return False
@@ -230,7 +235,7 @@ def _validate_new_cassette(
     text: str,
     directory: Path,
 ) -> tuple[bool, list[str], str | None, Cassette | None]:
-    """Режим new: новая кассета целиком; имя из cassette_id+месяца."""
+    """Режим new: новая кассета целиком; имя из cassette_id и метки месяца."""
     result = scenario_from_text(text)
     if result.cassette is None:
         lines = ["Новая кассета не принят:", *(_bullet(e) for e in result.errors)]
@@ -254,7 +259,8 @@ def _validate_new_cassette(
             None,
         )
     lines = [
-        f"Новая кассета готова: {cassette.title} · {cassette.month} · "
+        f"Новая кассета готова: {cassette.title} · "
+        f"{cassette.month or 'без месяца'} · "
         f"{len(cassette.days)} дней → {final_name}.",
         *_warnings(result),
     ]
@@ -271,8 +277,8 @@ def _validate_month_cassette(
         return False, lines, file_name, None
     cassette = result.cassette
     lines = [
-        f"Сценарий {file_name} принят: {cassette.title} · {cassette.month} · "
-        f"{len(cassette.days)} дней.",
+        f"Сценарий {file_name} принят: {cassette.title} · "
+        f"{cassette.month or 'без месяца'} · {len(cassette.days)} дней.",
         *_warnings(result),
     ]
     return True, lines, file_name, cassette
@@ -315,7 +321,8 @@ def validate_edit(
 
     mode: month — целый сценарий поверх существующей кассеты; day — фрагмент
     одного дня (дорога и день читаются из самого фрагмента); new — новая
-    кассета (имя выводится из cassette_id+месяца, существующие не трогаются).
+    кассета (имя выводится из cassette_id и метки месяца, существующие не
+    трогаются).
     Возвращает (ok, строки отчёта, конечное имя файла, кассета результата).
     """
     # Имя кассеты приходит извне, поэтому проверяется здесь, а не в
