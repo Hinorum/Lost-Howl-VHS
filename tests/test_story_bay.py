@@ -390,7 +390,7 @@ async def test_plan_day_prepends_echo_of_yesterday_winner(
         StoryBeat(
             day_index=6,
             winning_title="ход 10-1",
-            winning_text="Вчера стая пошла на тень.",
+            winning_text="Стая пошла на тень.",
             win_rule="majority",
             vote_counts="{}",
         )
@@ -412,7 +412,9 @@ async def test_plan_day_prepends_echo_of_yesterday_winner(
         rendered = await _plan_day(session, 7, entropy="100:deadbeef")
         assert rendered["day_index"] == 7
         assert rendered["rule_entropy"] == "100:deadbeef"
-        assert rendered["chapter_text"].startswith("Вчера стая пошла на тень.")
+        assert rendered["chapter_text"].startswith(
+            "⏪ Вчерашний кадр: Стая пошла на тень."
+        )
         assert "Стая собирается у котла" in rendered["chapter_text"]
     finally:
         uninstall_bay()

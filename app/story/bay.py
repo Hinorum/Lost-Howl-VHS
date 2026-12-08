@@ -47,6 +47,9 @@ from app.story.schema import Cassette, validate_file
 
 logger = logging.getLogger(__name__)
 
+# Метка эха: канон вчерашнего победителя — не новая сцена, а «вчерашний кадр».
+_ECHO_PREFIX = "⏪ Вчерашний кадр: "
+
 _patched = False
 _library_dir: Path | None = None
 _library: dict[str, Cassette] = {}
@@ -532,7 +535,9 @@ async def _plan_and_render(
     try:
         echo = await _prev_echo(session, day_index)
         if echo:
-            chapter_text = f"{echo}\n\n{chapter_text}"
+            # Метка обязательна: без неё канон вчерашнего выбора читается как
+            # начало новой сцены, и игрок не связывает свой голос с историей.
+            chapter_text = f"{_ECHO_PREFIX}{echo}\n\n{chapter_text}"
     except Exception:
         logger.debug("Эхо вчерашнего дня не добавлено", exc_info=True)
     payload["chapter_title"] = day.chapter_title
