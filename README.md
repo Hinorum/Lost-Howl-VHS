@@ -319,6 +319,7 @@ python -m app.main
 python -m pytest -q                              # тесты без сети и Telegram
 python -m ruff check .                           # линтер
 python -m mypy                                   # типы (весь пакет app/)
+python -m scripts.funnel --days 30               # воронка: регистрация → голос → D1/D7 → деньги
 python -m scripts.cassette_tool lint <файл.json> # кассета перед коммитом (по одному файлу)
 lint-imports                                     # контракты импортной архитектуры
 ```
