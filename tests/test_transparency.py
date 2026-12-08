@@ -6,35 +6,14 @@ from types import SimpleNamespace
 from app.config import settings
 
 
-async def test_start_explains_schedule_and_disclaimer(monkeypatch, tmp_path) -> None:
-    """Игрок с порога знает: когда итоги, куда уходит фонд и кто рискует."""
+async def test_start_is_short_and_help_explains_schedule_and_disclaimer(
+    monkeypatch,
+) -> None:
+    """Первый экран — история и один шаг; расписание и дисклеймер — на втором."""
     from unittest.mock import AsyncMock as AM
 
     from app import handlers as h
-    from app.models import Card, Round, RoundStatus, WinRule
 
-    now = datetime.now(UTC)
-    fake_round = Round(
-        day_index=901,
-        status=RoundStatus.OPEN,
-        win_rule=WinRule.MAJORITY,
-        chapter_title="t",
-        chapter_text="text",
-
-        opens_at=now,
-        voting_ends_at=now + timedelta(hours=23),
-        tally_ends_at=now + timedelta(hours=24),
-
-    )
-    fake_round.cards = []
-    for i in range(3):
-        image = tmp_path / f"card{i}.jpg"
-        image.write_bytes(b"jpeg")
-        fake_round.cards.append(
-            Card(position=i, title=f"T{i}", consequence="c",
-                 tag="care")
-        )
-    monkeypatch.setattr(h, "_ensure_round", AM(return_value=fake_round))
     monkeypatch.setattr(settings, "ton_enabled", True)
     monkeypatch.setattr(settings, "revote_enabled", True)
     message = SimpleNamespace(
@@ -45,18 +24,36 @@ async def test_start_explains_schedule_and_disclaimer(monkeypatch, tmp_path) -> 
     )
     await h.cmd_start(message)
     text = message.answer.call_args_list[0].args[0]
+    assert "Сегодняшний кадр" in text
+    assert "Gram" in text
+    # Экономика и памятка — не на первом экране.
+    assert "95–96%" not in text
+    assert "/top" not in text
+    keyboard = message.answer.call_args_list[0].kwargs["reply_markup"]
+    callback_data = {
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    }
+    assert {"menu:today", "menu:howto"} <= callback_data
+
+    help_text = h._start_help_text()
     # Нарративный старт под бесшовные сутки: итоги придут сразу после.
-    assert "придут сразу после" in text
-    assert "час тайны урны" not in text
-    assert "95–96%" in text
-    assert "/top" in text
-    assert "не отвечают" not in text
-    assert "утраченные средства" not in text
-    assert "сам решаешь" in text
+    assert "придут сразу после" in help_text
+    assert "час тайны урны" not in help_text
+    assert "95–96%" in help_text
+    assert "/top" in help_text
+    assert "не отвечают" not in help_text
+    assert "утраченные средства" not in help_text
+    assert "сам решаешь" in help_text
 
     # Без TON-экономики — ни фонда, ни /top, и дисклеймера про деньги нет:
     # в бесплатной версии нечего терять, пугать игрока нечем.
     monkeypatch.setattr(settings, "ton_enabled", False)
+    help_text_free = h._start_help_text()
+    assert "/top" not in help_text_free and "95%" not in help_text_free
+    assert "не отвечают" not in help_text_free
+    assert "утраченные средства" not in help_text_free
     message2 = SimpleNamespace(
         chat=SimpleNamespace(type="private"),
         from_user=SimpleNamespace(id=2, username="u2", first_name="U"),
@@ -65,9 +62,7 @@ async def test_start_explains_schedule_and_disclaimer(monkeypatch, tmp_path) -> 
     )
     await h.cmd_start(message2)
     text2 = message2.answer.call_args_list[0].args[0]
-    assert "/top" not in text2 and "95%" not in text2
-    assert "не отвечают" not in text2
-    assert "утраченные средства" not in text2
+    assert "Gram" not in text2
 
 
 def test_format_top_lists_leaders_and_pot() -> None:

@@ -124,18 +124,35 @@ async def cmd_invite(message: Message) -> None:
     await message.answer(text, parse_mode=ParseMode.HTML)
 
 
-@router.message(CommandStart())
-async def cmd_start(message: Message) -> None:
-    async with SessionLocal() as session:
-        player = await upsert_player(session, message.from_user)
-        await _record_start_referral(session, message)
-        keyboard = await _start_keyboard(session, player)
-    uid = str(message.from_user.id) if message.from_user else "0"
+def _start_intro_text(uid: str) -> str:
+    """Первый экран /start: мир и один шаг — открыть сегодняшний кадр.
+
+    Экономика и памятка команд живут на втором экране (`_start_help_text`):
+    на входе игрок должен увидеть историю, а не правила ставок.
+    """
     lines = [
         f"{day_mark(uid)} <b>{settings.world_name}</b>",
         "",
-        "Перед тобой видеомагнитофон LOST HOWL, собранный из отборного хлама:",
-        "неофициальный фанатский VHS-архив по мотивам «Lost Dogs: The Way».",
+        "Перед тобой видеомагнитофон LOST HOWL — неофициальный VHS-архив "
+        "по мотивам «Lost Dogs: The Way».",
+        "",
+        "Каждый день — один кадр из трёх. Что уцелеет, решает стая.",
+    ]
+    if settings.ton_enabled:
+        lines.append(
+            "Голос — бесплатный. Gram — только если сам захочешь поставить на кадр."
+        )
+    lines += [
+        "",
+        "Сегодняшний кадр уже в лотке. Открой его и выбери сцену.",
+    ]
+    return "\n".join(lines)
+
+
+def _start_help_text() -> str:
+    """Второй экран /start: правила дня, расписание и памятка команд."""
+    lines = [
+        "<b>Как устроен LOST HOWL</b>",
         "",
         "Раз в месяц хранитель ставит в лоток кассету. Что внутри — не знает никто:",
         "её мог написать кто угодно, даже ты.",
@@ -167,8 +184,18 @@ async def cmd_start(message: Message) -> None:
     lines.extend(_commands_help())
     if settings.ton_enabled:
         lines.append(f"\n⚠️ {_DYOR_TEXT}")
+    return "\n".join(lines)
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message) -> None:
+    async with SessionLocal() as session:
+        player = await upsert_player(session, message.from_user)
+        await _record_start_referral(session, message)
+        keyboard = await _start_keyboard(session, player)
+    uid = str(message.from_user.id) if message.from_user else "0"
     await message.answer(
-        "\n".join(lines),
+        _start_intro_text(uid),
         parse_mode=ParseMode.HTML,
         reply_markup=keyboard,
     )
@@ -239,13 +266,27 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
 
 
 async def _start_keyboard(session, player) -> InlineKeyboardMarkup:
-    """Личное меню /start: пульт + претензии на места лидерборда.
+    """Первый экран /start: открыть кадр, объяснение и претензии на призы.
 
-    Кнопки Claim появляются только у игроков, попавших в ничью за призовые
-    места закрытого периода, пока окно заявок открыто (приз ещё не роздан).
-    Остальным кнопка не видна: заявлять нечего.
+    Полный пульт живёт на втором экране («Как это работает»): на входе —
+    один главный шаг, а не шесть равноправных кнопок. Кнопки Claim появляются
+    только у игроков, попавших в ничью за призовые места закрытого периода,
+    пока окно заявок открыто (приз ещё не роздан).
     """
-    markup = _menu_keyboard()
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="▶️ Открыть сегодняшний кадр", callback_data="menu:today"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📖 Как это работает", callback_data="menu:howto"
+                )
+            ],
+        ]
+    )
     buttons: list[InlineKeyboardButton] = []
     if settings.leaderboard_claim_enabled:
         from app.leaderboard import _claim_window_players
@@ -588,6 +629,7 @@ async def on_menu(callback: CallbackQuery) -> None:
     action = data.split(":", 1)[1] if ":" in data else ""
     handler = {
         "today": _menu_today,
+        "howto": _menu_howto,
         "wallet": _menu_wallet,
         "top": _menu_top,
         "fund": _menu_fund,
@@ -613,6 +655,19 @@ async def _menu_today(callback: CallbackQuery) -> None:
         await status_text(round_row, show_title=True),
         parse_mode=ParseMode.HTML,
         reply_markup=cards_keyboard(round_row.id, cards=round_row.cards),
+    )
+    await callback.answer()
+
+
+async def _menu_howto(callback: CallbackQuery) -> None:
+    """📖 Как это работает — правила и полный пульт со второго экрана /start."""
+    if callback.message is None:
+        await callback.answer()
+        return
+    await callback.message.answer(
+        _start_help_text(),
+        parse_mode=ParseMode.HTML,
+        reply_markup=_menu_keyboard(),
     )
     await callback.answer()
 

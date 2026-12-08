@@ -194,6 +194,24 @@ async def test_menu_today_without_message_stays_silent() -> None:
     callback.answer.assert_awaited_once()
 
 
+async def test_menu_howto_shows_rules_and_full_remote() -> None:
+    callback = _menu_callback("menu:howto")
+    await on_menu(callback)
+    callback.message.answer.assert_awaited_once()
+    (text,), kwargs = callback.message.answer.await_args
+    assert "Как устроен LOST HOWL" in text
+    assert kwargs.get("parse_mode") == "HTML"
+    markup = kwargs.get("reply_markup")
+    assert markup is not None
+    data = {
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+    }
+    assert "menu:today" in data
+    callback.answer.assert_awaited_once()
+
+
 async def test_menu_wallet_in_group_points_to_dm() -> None:
     callback = _menu_callback("menu:wallet", chat_type="supergroup")
     await on_menu(callback)
