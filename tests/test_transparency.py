@@ -81,7 +81,7 @@ def test_format_top_lists_leaders_and_pot() -> None:
     assert "1. 🎟 Барс — 9" in filled
 
 
-async def test_wallet_view_shows_distribution_and_dyor(session, monkeypatch) -> None:
+async def test_wallet_view_keeps_economy_behind_button(session, monkeypatch) -> None:
 
     from app.voting import upsert_player
 
@@ -91,10 +91,15 @@ async def test_wallet_view_shows_distribution_and_dyor(session, monkeypatch) -> 
         player.wallet_address = "0:abc"
         await session.commit()
 
-    from app.handlers import _wallet_view_text
+    from app.handlers import _money_details_text, _wallet_view_text
 
     text = await _wallet_view_text(SimpleNamespace(id=555, username="w", first_name="W"))
-    assert "Распределение фонда дня" in text
+    assert "Распределение фонда дня" not in text
+    assert "DYOR" in text
+
+    # Полная экономика — по кнопке «Фонды и выигрыш», не на первом экране.
+    details = _money_details_text()
+    assert "Распределение фонда дня" in details
     for marker in (
         "95–96%",
         "до 1%",
@@ -104,9 +109,9 @@ async def test_wallet_view_shows_distribution_and_dyor(session, monkeypatch) -> 
         "копилка месяца",
         "пригласившим",
     ):
-        assert marker in text
-    assert "возвращаются (минус газ сети)" in text
-    assert "DYOR" in text
+        assert marker in details
+    assert "возвращаются (минус газ сети)" in details
+    assert "Как считается выигрыш" in details
 
 
 async def test_status_text_shows_results_time() -> None:

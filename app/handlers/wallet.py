@@ -211,7 +211,9 @@ async def _wallet_view_text(user) -> str:
         if stake_line:
             body += f"\n\n💸 {stake_line}"
         tail = f"\n\n{_DYOR_TEXT}" if settings.ton_enabled else ""
-        return f"{body}{_economy_text()}{tail}"
+        # Экономика — не на первом экране: фонды и формула живут за кнопкой
+        # «Фонды и выигрыш». Здесь только адрес, статус и следующий шаг.
+        return f"{body}{tail}"
 
 
 def _wallet_verify_code() -> str:
@@ -452,7 +454,13 @@ async def _cmd_wallet_impl(message: Message) -> None:
                 message.from_user.id,
                 str(player.wallet_address)[-10:],
             )
-            await message.answer(await _wallet_view_safe(message.from_user), parse_mode=ParseMode.HTML)
+            await message.answer(
+                await _wallet_view_safe(message.from_user),
+                parse_mode=ParseMode.HTML,
+                reply_markup=(
+                    _wallet_details_keyboard() if settings.ton_enabled else None
+                ),
+            )
             return
         await message.answer(
             "Информация о кошельке видна только тебе — нажми кнопку.",
@@ -484,7 +492,13 @@ def _wallet_bind_prompt() -> str:
 @router.callback_query(F.data == "wallet:view")
 async def on_wallet_view(callback: CallbackQuery) -> None:
     if callback.message is not None and callback.message.chat.type == ChatType.PRIVATE:
-        await callback.message.answer(await _wallet_view_safe(callback.from_user), parse_mode=ParseMode.HTML)
+        await callback.message.answer(
+            await _wallet_view_safe(callback.from_user),
+            parse_mode=ParseMode.HTML,
+            reply_markup=(
+                _wallet_details_keyboard() if settings.ton_enabled else None
+            ),
+        )
         await callback.answer()
         return
     # Окно колбэка не рендерит HTML: убираем <code>/<b> из вида, иначе в группе
@@ -587,7 +601,9 @@ async def _stake_acceptance(session, user) -> str:
             if not await _pending_mode(pending_session):
                 return "Игра идёт в версии без ставок: приём ставок выключен. Просто выбирай вариант кнопкой."
     status = await _stake_status(session, user)
-    return f"{_stake_head(user)}{status}{_economy_text()}{_win_calc_text()}\n\n{_DYOR_TEXT}"
+    # Первый экран — только действие и личный статус. Распределение фонда
+    # и формула выигрыша — по кнопке «Фонды и выигрыш», не стеной текста.
+    return f"{_stake_head(user)}{status}\n\n{_DYOR_TEXT}"
 
 
 async def _stake_view_text(user) -> str:
@@ -616,6 +632,34 @@ def _stake_pay_keyboard() -> InlineKeyboardMarkup | None:
                 ),
             ],
             [InlineKeyboardButton(text="📋 Скопировать адрес", callback_data="stake:copy")],
+        ]
+    )
+
+
+def _money_details_text() -> str:
+    """Экономика по запросу: распределение фонда и формула выигрыша."""
+    return f"<b>Экономика LOST HOWL</b>{_economy_text()}{_win_calc_text()}"
+
+
+def _stake_view_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура /stake: оплата (если настроена) и детали экономики."""
+    pay = _stake_pay_keyboard()
+    rows = list(pay.inline_keyboard) if pay is not None else []
+    rows.append(
+        [InlineKeyboardButton(text="🧮 Фонды и выигрыш", callback_data="money:details")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _wallet_details_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура /wallet: только вход в детали экономики."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🧮 Фонды и выигрыш", callback_data="money:details"
+                )
+            ]
         ]
     )
 
@@ -680,7 +724,7 @@ async def cmd_stake(message: Message) -> None:
     await message.answer(
         await _stake_view_safe(message.from_user),
         parse_mode=ParseMode.HTML,
-        reply_markup=_stake_pay_keyboard(),
+        reply_markup=_stake_view_keyboard(),
     )
 
 
@@ -690,7 +734,7 @@ async def on_stake_view(callback: CallbackQuery) -> None:
         await callback.message.answer(
             await _stake_view_safe(callback.from_user),
             parse_mode=ParseMode.HTML,
-            reply_markup=_stake_pay_keyboard(),
+            reply_markup=_stake_view_keyboard(),
         )
         await callback.answer()
         return
@@ -723,6 +767,23 @@ async def on_stake_view(callback: CallbackQuery) -> None:
     except Exception:
         logger.exception("Статус ставки для кнопки не собран — отвечаем общей подсказкой")
     await callback.answer(hint[:200], show_alert=True)
+
+
+@router.callback_query(F.data == "money:details")
+async def on_money_details(callback: CallbackQuery) -> None:
+    """Фонды и формула выигрыша — по кнопке, не в первом экране /stake."""
+    if not settings.ton_enabled:
+        await callback.answer("Экономика сейчас выключена.", show_alert=True)
+        return
+    target = callback_message(callback)
+    if target is None:
+        await callback.answer("Кнопка устарела — открой /stake заново.", show_alert=True)
+        return
+    if target.chat.type != ChatType.PRIVATE:
+        await callback.answer("Фонды и выигрыш — в личке: /stake.", show_alert=True)
+        return
+    await target.answer(_money_details_text(), parse_mode=ParseMode.HTML)
+    await callback.answer()
 
 
 def _format_top(

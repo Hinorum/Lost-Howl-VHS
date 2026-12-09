@@ -308,6 +308,54 @@ async def test_stake_text_mentions_revote_when_enabled(monkeypatch) -> None:
     assert "оплата перемотки" in text
 
 
+async def test_stake_text_defers_economy_to_details(monkeypatch) -> None:
+    """Первый экран /stake — действие и статус; фонды и формула — по кнопке."""
+    monkeypatch.setattr(settings, "ton_enabled", True)
+    monkeypatch.setattr(wallet_mod, "_active_round_money_mode", AsyncMock(return_value=True))
+    text = await wallet_mod._stake_view_text(make_user(next_uid()))
+    assert "Распределение фонда дня" not in text
+    assert "Как считается выигрыш" not in text
+    assert "DYOR" in text
+
+    details = wallet_mod._money_details_text()
+    assert "Распределение фонда дня" in details
+    assert "Как считается выигрыш" in details
+
+
+def test_stake_view_keyboard_has_details_button(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ton_enabled", True)
+    monkeypatch.setattr(settings, "treasury_address", "UQ" + "a" * 46)
+    monkeypatch.setattr(settings, "treasury_testnet_address", "")
+    keyboard = wallet_mod._stake_view_keyboard()
+    callbacks = [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    ]
+    assert "money:details" in callbacks
+    assert "stake:copy" in callbacks
+
+
+async def test_money_details_button_sends_distribution(monkeypatch) -> None:
+    from app.handlers import on_money_details
+
+    monkeypatch.setattr(settings, "ton_enabled", True)
+    callback = SimpleNamespace(
+        data="money:details",
+        from_user=make_user(next_uid()),
+        message=SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            answer=AsyncMock(),
+        ),
+        answer=AsyncMock(),
+    )
+    await on_money_details(callback)
+    text = callback.message.answer.call_args.args[0]
+    assert "Распределение фонда дня" in text
+    assert "Как считается выигрыш" in text
+    callback.answer.assert_awaited_once()
+
+
 async def _link_wallet(uid: int, address: str) -> None:
     await start_dialog(uid)
     message = make_message("private", uid, address)
