@@ -302,6 +302,17 @@ async def _anchor_info(session, day_index: int) -> tuple[date, int]:
     return today, today.day
 
 
+async def engine_day_date(session, day_index: int) -> date:
+    """Календарная дата дня движка: якорь + day_index − 1.
+
+    Публичная обёртка над якорной арифметикой для пульта: после паузы движок
+    отстаёт от настенных часов, и «сегодня» для кассеты — не дата в календаре,
+    а день от якоря забега.
+    """
+    today, _anchor_dom = await _anchor_info(session, day_index)
+    return today
+
+
 def _engine_day_for(anchor_dom: int, cassette_day: int) -> int:
     """Номер дня движка, соответствующий дню кассеты.
 

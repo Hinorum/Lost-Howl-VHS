@@ -347,6 +347,11 @@ async def test_next_cassette_roundtrip(session) -> None:
     assert await get_next_cassette(session) is None
 
 
+async def test_engine_day_date_uses_run_anchor(session) -> None:
+    """День 7 при якоре 5 мая — это 11 мая, а не настенное «сегодня»."""
+    assert await bay.engine_day_date(session, 7) == date(2026, 5, 11)
+
+
 def test_list_cassettes_reports_broken_files(tmp_path) -> None:
     _write_cassette(tmp_path, "ok.json", "2026-10", 31, "ok-kasseta")
     (tmp_path / "bad.json").write_text("{broken", encoding="utf-8")

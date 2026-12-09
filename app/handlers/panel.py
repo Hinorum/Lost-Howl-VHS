@@ -33,6 +33,7 @@ from app.story.bay import (
     active_cassette_name,
     clear_edit_intent,
     default_cassettes_dir,
+    engine_day_date,
     get_edit_intent,
     get_next_cassette,
     list_cassettes,
@@ -741,6 +742,36 @@ def _coverage_line(today: date) -> str:
     return "Покрытие месяцев: " + " · ".join(parts)
 
 
+async def _cassette_today(session) -> date:
+    """Дата кассеты по дню движка, а не по настенным часам.
+
+    После паузы движок отстаёт от календаря: день 43 при якоре 13 октября —
+    это 24 ноября, хотя на календаре может быть 9 декабря. Остаток плёнки и
+    «сегодняшняя» дорога обязаны считаться от дня движка, иначе пульт врёт
+    хранителю про хвост и день кассеты.
+
+    Закрытый последний день — значит, следующий откроется завтра по движку:
+    для пульта «сегодня» — это будущий кадр, который вот-вот встанет в лоток.
+    """
+    latest = (
+        await session.execute(
+            select(Round.day_index, Round.status)
+            .order_by(Round.day_index.desc())
+            .limit(1)
+        )
+    ).first()
+    if latest is None:
+        return datetime.now(UTC).date()
+    day_index = int(latest[0])
+    if latest[1] != RoundStatus.OPEN:
+        day_index += 1
+    try:
+        return await engine_day_date(session, day_index)
+    except Exception:
+        logger.warning("Дата кассеты не рассчитана — берём календарь", exc_info=True)
+        return datetime.now(UTC).date()
+
+
 def _pin_line(
     today: date, next_name: str | None, entries: list[LibraryEntry]
 ) -> str:
@@ -755,12 +786,15 @@ def _pin_line(
         return f"Следующая: <b>{html_escape(next_name)}</b> · ⚠️ невалидна"
     total = len(cassette.days)
     month_days = calendar.monthrange(today.year, today.month)[1]
+    playable = min(total, month_days)
     if today.day > total:
         timing = f"отыграна ({total} дн.) — пин снимется при следующем дне"
     elif today.day == total:
         timing = f"последний день ({total} дн.)"
+    elif today.day == playable:
+        timing = f"последний день месяца ({playable} дн.)"
     else:
-        timing = f"{total} дн. · осталось {total - today.day + 1} дн."
+        timing = f"{total} дн. · осталось {playable - today.day + 1} дн."
     line = f"Следующая: <b>{html_escape(cassette.title)}</b> · {timing}"
     if total < month_days:
         tail = month_days - total
@@ -768,23 +802,34 @@ def _pin_line(
             f"\n   ⚠️ в этом месяце {month_days} дн.: хвост после плёнки — "
             f"{tail} дн. шаблона, если нет другой кассеты."
         )
+    elif total > month_days:
+        line += (
+            f"\n   ⚠️ в этом месяце {month_days} дн., у плёнки {total}: "
+            f"{total - month_days} дн. не сыграет — 1-го числа кассета начнётся заново."
+        )
     return line
 
 
 async def _cassette_menu_text(session) -> str:
     """Список библиотеки кассет: валидные файлы, назначение, замечания."""
     today = datetime.now(UTC).date()
+    cassette_today = await _cassette_today(session)
     next_name = await get_next_cassette(session)
-    active_name = active_cassette_name(today, selected=next_name)
+    active_name = active_cassette_name(cassette_today, selected=next_name)
     entries = list_cassettes()
     lines = [
         "📼 <b>КАССЕТЫ</b>",
-        _pin_line(today, next_name, entries),
+        _pin_line(cassette_today, next_name, entries),
         f"Сегодня играет: <b>{html_escape(active_name)}</b>"
         if active_name
         else "Сегодня играет: — (шаблон)",
-        _coverage_line(today),
     ]
+    if cassette_today != today:
+        lines.append(
+            f"⏳ Движок на дате {cassette_today:%d.%m} (календарь {today:%d.%m}) — "
+            "день плёнки идёт от якоря забега."
+        )
+    lines.append(_coverage_line(today))
     if not entries:
         lines.append("Библиотека пуста: валидных кассет в каталоге нет.")
         return "\n".join(lines)
@@ -829,7 +874,7 @@ async def _cassette_menu_text(session) -> str:
         "с меткой текущего месяца или подходящая по числу дней. Месяц в файле — "
         "только метка, календарь не проверяется. Пин снимается сам, когда у "
         "плёнки кончаются дни в текущем месяце; на новом месяце кассета "
-        "начинается с первого дня."
+        "начинается с первого дня, а дни сверх длины месяца не играют."
     )
     return "\n".join(lines)
 
@@ -898,9 +943,9 @@ async def _scene_status(entry: LibraryEntry) -> str:
     """Контекст плёнки: назначена ли «следующей», играется ли, сегодняшняя дорога."""
     if entry.cassette is None:
         return ""
-    today = datetime.now(UTC).date()
     lines: list[str] = []
     async with SessionLocal() as session:
+        today = await _cassette_today(session)
         next_name = await get_next_cassette(session)
         active_name = active_cassette_name(today, selected=next_name)
         if entry.file_name == next_name:

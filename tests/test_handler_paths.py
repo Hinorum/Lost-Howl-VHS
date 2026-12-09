@@ -479,6 +479,14 @@ def test_pin_line_warns_about_template_tail() -> None:
     assert "хвост после плёнки — 1 дн." in line
 
 
+def test_pin_line_warns_when_film_longer_than_month() -> None:
+    """Плёнка длиннее месяца: лишний день не сыграет, кассета начнётся заново."""
+    entry = LibraryEntry("long.json", _fake_cassette("Длинная", 31), [], [])
+    line = panel_mod._pin_line(date(2026, 11, 24), "long.json", [entry])
+    assert "осталось 7 дн." in line
+    assert "1 дн. не сыграет" in line
+
+
 def test_pin_line_marks_exhausted_film() -> None:
     entry = LibraryEntry("short.json", _fake_cassette("Короткая", 30), [], [])
     line = panel_mod._pin_line(date(2026, 12, 31), "short.json", [entry])
