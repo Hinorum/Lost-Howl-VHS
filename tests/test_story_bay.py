@@ -229,6 +229,17 @@ def test_active_cassette_needs_enough_days(tmp_path) -> None:
     )
 
 
+def test_active_cassette_skips_exhausted_pin(tmp_path) -> None:
+    """Отыгранная короткая кассета не держит хвост месяца: берётся другая."""
+    _write_cassette(tmp_path, "short.json", None, 30, "short")
+    _write_cassette(tmp_path, "long.json", None, 31, "long")
+    today = date(2026, 12, 31)  # 31 декабря: у 30-дневной плёнки дня нет
+    assert (
+        active_cassette(today, selected="short.json", directory=tmp_path).cassette_id
+        == "long"
+    )
+
+
 def test_selected_resolves_same_month(tmp_path) -> None:
     _write_cassette(tmp_path, "a.json", "2026-10", 31, "kasseta-a")
     _write_cassette(tmp_path, "b.json", "2026-10", 31, "kasseta-b")
@@ -261,6 +272,21 @@ async def test_plan_day_uses_active_cassette(
         assert [card["position"] for card in payload["cards"]] == [0, 1, 2]
         assert payload["cards"][0]["title"] == "Путь А 11"
         assert payload["dilemma"] == "Что решит день 11?"  # 11 мая
+    finally:
+        uninstall_bay()
+
+
+async def test_plan_day_clears_exhausted_pin(session, tmp_path) -> None:
+    """Плёнка кончилась — пин снят, день берёт другая кассета или шаблон."""
+    _write_cassette(tmp_path, "short.json", None, 30, "short")
+    _write_cassette(tmp_path, "long.json", None, 31, "long")
+    await set_next_cassette(session, "short.json")
+    assert install_bay(tmp_path) is True
+    try:
+        # День движения 27 при якоре 5 мая — это 31 мая.
+        rendered = await _plan_day(session, 27, entropy="100:deadbeef")
+        assert await get_next_cassette(session) is None
+        assert rendered["chapter_title"] == "Глава 31"  # длинная кассета
     finally:
         uninstall_bay()
 

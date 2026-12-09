@@ -22,8 +22,9 @@ uninstall_bay() снимает регистрацию.
 День кассеты = день календарного месяца. `month` в файле — только метка:
 кассета подходит любому месяцу, в котором достаточно дней. Выбор «следующей»
 кассеты в /panel (ключ STORY_CASSETTE_NEXT_KEY) — это и есть выбор активной
-кассеты; без выбора берётся кассета с меткой текущего месяца или первая
-подходящая по числу дней.
+кассеты, пока у неё есть день на сегодняшнюю дату; отыгранная короткая
+кассета пин не держит. Без выбора берётся кассета с меткой текущего месяца
+или первая подходящая по числу дней.
 
 Перемотки внутри месяца (switch кассеты) включаются по честному победителю
 движка: winner_card дня за день до развилки берётся из базы по дате opens_at.
@@ -118,6 +119,18 @@ def _month_length(day: date) -> int:
     return calendar.monthrange(day.year, day.month)[1]
 
 
+def _named_cassette(
+    library: dict[str, Cassette], selected: str
+) -> Cassette | None:
+    """Кассета по имени файла или cassette_id, как её ищет _pick_cassette."""
+    if selected in library:
+        return library[selected]
+    return next(
+        (cassette for cassette in library.values() if cassette.cassette_id == selected),
+        None,
+    )
+
+
 def _pick_cassette(
     library: dict[str, Cassette],
     today: date,
@@ -126,15 +139,21 @@ def _pick_cassette(
     """Имя и кассета, которая играет сегодня, или None.
 
     Порядок выбора:
-    1. Явное назначение в /panel — оно сильнее метки месяца и длины.
+    1. Явное назначение в /panel — оно сильнее метки месяца и длины, пока
+       у кассеты есть день на сегодняшнюю дату.
     2. Кассета с меткой текущего месяца, если в ней хватает дней.
     3. Кассета, у которой ровно столько дней, сколько в текущем месяце.
     4. Любая кассета, покрывающая текущий месяц по числу дней.
+
+    Назначенная кассета, у которой дни кончились, больше не держит день:
+    иначе хвост месяца молча играл бы шаблоном при живой библиотеке.
     """
     if selected:
         for name, cassette in library.items():
             if name == selected or cassette.cassette_id == selected:
-                return name, cassette
+                if today.day <= len(cassette.days):
+                    return name, cassette
+                break
     needed = _month_length(today)
     month_key = today.strftime("%Y-%m")
     labelled = [
@@ -177,8 +196,8 @@ def active_cassette(
 
     Месяц в файле — только метка. Жёсткое условие одно: в кассете должно
     хватать дней на текущий месяц. Явное назначение в /panel сильнее этого
-    условия: хранитель может позвать кассету, даже если она короче месяца
-    (недостающие дни движок отыграет шаблоном).
+    условия, пока у кассеты есть день на сегодня: короткую кассету можно
+    позвать, но её отыгранный хвост месяц не держит.
     """
     picked = _pick_cassette(_read_library(directory), today, selected)
     return picked[1] if picked is not None else None
@@ -503,9 +522,24 @@ async def _plan_and_render(
     except Exception:
         selected = None
     today, anchor_dom = await _anchor_info(session, day_index)
-    cassette = active_cassette(
-        today, selected=selected, directory=_library_dir
-    )
+    library = _read_library(_library_dir)
+    pinned = _named_cassette(library, selected) if selected else None
+    if pinned is not None and today.day > len(pinned.days):
+        # Плёнка кончилась в этом месяце: снимаем назначение, чтобы хвост
+        # месяца не висел на короткой кассете и не играл шаблоном при живой
+        # библиотеке. День возьмёт другая кассета или движок.
+        logger.info(
+            "Плёнка %s отыграна (%s дн.) — снимаю назначение",
+            pinned.cassette_id,
+            len(pinned.days),
+        )
+        try:
+            await set_next_cassette(session, None)
+        except Exception:
+            logger.warning("Не удалось снять отыгранный пин кассеты", exc_info=True)
+        selected = None
+    picked = _pick_cassette(library, today, selected)
+    cassette = picked[1] if picked is not None else None
     if cassette is None:
         return payload
     try:

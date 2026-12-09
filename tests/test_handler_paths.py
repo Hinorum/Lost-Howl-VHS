@@ -7,7 +7,7 @@
 Фейки сообщений — по образцу test_admin_guard.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -462,6 +462,46 @@ async def test_panel_cassette_menu_marks_assigned(monkeypatch) -> None:
     async with SessionLocal() as session:
         text = await _cassette_menu_text(session)
     assert "🟢 назначена" in text
+    assert "Следующая:" in text
+    assert "Покрытие месяцев:" in text
+
+
+def _fake_cassette(title: str, days: int) -> SimpleNamespace:
+    return SimpleNamespace(title=title, days=list(range(days)))
+
+
+def test_pin_line_warns_about_template_tail() -> None:
+    """Короткая кассета честно предупреждает: хвост месяца — шаблон."""
+    entry = LibraryEntry("short.json", _fake_cassette("Короткая", 30), [], [])
+    line = panel_mod._pin_line(date(2026, 12, 8), "short.json", [entry])
+    assert "Следующая: <b>Короткая</b>" in line
+    assert "осталось 23 дн." in line
+    assert "хвост после плёнки — 1 дн." in line
+
+
+def test_pin_line_marks_exhausted_film() -> None:
+    entry = LibraryEntry("short.json", _fake_cassette("Короткая", 30), [], [])
+    line = panel_mod._pin_line(date(2026, 12, 31), "short.json", [entry])
+    assert "отыграна (30 дн.)" in line
+    assert "пин снимется" in line
+
+
+def test_pin_line_reports_missing_or_invalid() -> None:
+    line = panel_mod._pin_line(date(2026, 12, 8), "ghost.json", [])
+    assert "нет в библиотеке" in line
+
+    broken = LibraryEntry("broken.json", None, ["битая"], [])
+    line = panel_mod._pin_line(date(2026, 12, 8), "broken.json", [broken])
+    assert "невалидна" in line
+
+
+def test_coverage_line_marks_missing_month(monkeypatch) -> None:
+    monkeypatch.setattr(
+        panel_mod, "missing_cassette_months", lambda today: ["2026-12"]
+    )
+    line = panel_mod._coverage_line(date(2026, 12, 8))
+    assert "2026-12 ❌ нет кассеты" in line
+    assert "2027-01 ✓" in line
 
 
 async def test_panel_money_version_double_tap(monkeypatch) -> None:

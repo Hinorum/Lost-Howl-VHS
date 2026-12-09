@@ -1,10 +1,11 @@
 # Пульт хранителя /panel: сводка дня, очереди выплат и кнопки действий.
 from __future__ import annotations
 
+import calendar
 import io
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from html import escape as html_escape
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ from app.story.bay import (
     get_edit_intent,
     get_next_cassette,
     list_cassettes,
+    missing_cassette_months,
     set_edit_intent,
     set_next_cassette,
     today_road,
@@ -723,14 +725,66 @@ async def on_panel_action(callback: CallbackQuery) -> None:
     except Exception as exc:
         logger.exception("Действие пульта %s не удалось", action)
         await callback.answer(f"Не получилось: {redact(str(exc))}", show_alert=True)
+
+
+def _coverage_line(today: date) -> str:
+    """Текущий и следующий месяц: закрыты ли они хоть одной кассетой."""
+    missing = set(missing_cassette_months(today))
+    year, month = today.year, today.month
+    parts: list[str] = []
+    for _ in range(2):
+        key = f"{year:04d}-{month:02d}"
+        parts.append(f"{key} {'❌ нет кассеты' if key in missing else '✓'}")
+        month += 1
+        if month > 12:
+            year, month = year + 1, 1
+    return "Покрытие месяцев: " + " · ".join(parts)
+
+
+def _pin_line(
+    today: date, next_name: str | None, entries: list[LibraryEntry]
+) -> str:
+    """Статус назначенной кассеты: сколько дней, до какого числа, где хвост."""
+    if not next_name:
+        return "Следующая: —"
+    entry = next((item for item in entries if item.file_name == next_name), None)
+    if entry is None:
+        return f"Следующая: <b>{html_escape(next_name)}</b> · ⚠️ нет в библиотеке"
+    cassette = entry.cassette
+    if cassette is None:
+        return f"Следующая: <b>{html_escape(next_name)}</b> · ⚠️ невалидна"
+    total = len(cassette.days)
+    month_days = calendar.monthrange(today.year, today.month)[1]
+    if today.day > total:
+        timing = f"отыграна ({total} дн.) — пин снимется при следующем дне"
+    elif today.day == total:
+        timing = f"последний день ({total} дн.)"
+    else:
+        timing = f"{total} дн. · осталось {total - today.day + 1} дн."
+    line = f"Следующая: <b>{html_escape(cassette.title)}</b> · {timing}"
+    if total < month_days:
+        tail = month_days - total
+        line += (
+            f"\n   ⚠️ в этом месяце {month_days} дн.: хвост после плёнки — "
+            f"{tail} дн. шаблона, если нет другой кассеты."
+        )
+    return line
+
+
 async def _cassette_menu_text(session) -> str:
     """Список библиотеки кассет: валидные файлы, назначение, замечания."""
     today = datetime.now(UTC).date()
     next_name = await get_next_cassette(session)
     active_name = active_cassette_name(today, selected=next_name)
-    lines = ["📼 <b>КАССЕТЫ</b>"]
-    lines.append(f"Следующая: <b>{next_name}</b>" if next_name else "Следующая: —")
     entries = list_cassettes()
+    lines = [
+        "📼 <b>КАССЕТЫ</b>",
+        _pin_line(today, next_name, entries),
+        f"Сегодня играет: <b>{html_escape(active_name)}</b>"
+        if active_name
+        else "Сегодня играет: — (шаблон)",
+        _coverage_line(today),
+    ]
     if not entries:
         lines.append("Библиотека пуста: валидных кассет в каталоге нет.")
         return "\n".join(lines)
@@ -773,7 +827,9 @@ async def _cassette_menu_text(session) -> str:
     lines.append(
         "\nКассета играется, если назначена «следующей»; иначе берётся кассета "
         "с меткой текущего месяца или подходящая по числу дней. Месяц в файле — "
-        "только метка, календарь не проверяется."
+        "только метка, календарь не проверяется. Пин снимается сам, когда у "
+        "плёнки кончаются дни в текущем месяце; на новом месяце кассета "
+        "начинается с первого дня."
     )
     return "\n".join(lines)
 
