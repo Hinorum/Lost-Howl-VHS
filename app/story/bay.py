@@ -34,6 +34,7 @@ uninstall_bay() снимает регистрацию.
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -43,6 +44,7 @@ from app.config import settings
 from app.core.registry import (
     STORY_CASSETTE_EDIT_KEY,
     STORY_CASSETTE_NEXT_KEY,
+    STORY_CASSETTE_PENDING_KEY,
 )
 from app.story.schema import Cassette, validate_file
 
@@ -477,6 +479,75 @@ async def set_next_cassette(session, file_name: str | None) -> None:
     await session.commit()
 
 
+async def get_pending_cassette(session) -> tuple[str, date] | None:
+    """План из /panel: (имя файла, первый день игрового месяца) или None.
+
+    Битая запись не роняет планирование дня: её видно в логе, а хранитель
+    может переставить план кнопкой. Чужой формат — тоже «плана нет».
+    """
+    from app.models import WatcherState
+
+    row = await session.get(WatcherState, STORY_CASSETTE_PENDING_KEY)
+    if row is None:
+        return None
+    try:
+        data = json.loads(row.value)
+        file_name = data["name"]
+        from_iso = data["from"]
+        if not isinstance(file_name, str) or not file_name:
+            return None
+        if not isinstance(from_iso, str):
+            return None
+        return file_name, date.fromisoformat(from_iso)
+    except (KeyError, TypeError, ValueError):
+        logger.warning("План кассеты не прочитан: %s", row.value)
+        return None
+
+
+async def set_pending_cassette(session, file_name: str, from_date: date) -> None:
+    """Поставить кассету в план на первый день месяца (дата уже вычислена)."""
+    from app.models import WatcherState
+
+    value = json.dumps(
+        {"name": file_name, "from": from_date.isoformat()}, ensure_ascii=False
+    )
+    row = await session.get(WatcherState, STORY_CASSETTE_PENDING_KEY)
+    if row is None:
+        session.add(WatcherState(key=STORY_CASSETTE_PENDING_KEY, value=value))
+    else:
+        row.value = value
+    await session.commit()
+
+
+async def clear_pending_cassette(session) -> None:
+    """Снять план, не трогая активное назначение."""
+    from app.models import WatcherState
+
+    row = await session.get(WatcherState, STORY_CASSETTE_PENDING_KEY)
+    if row is not None:
+        await session.delete(row)
+        await session.commit()
+
+
+async def promote_pending_cassette(session, today: date) -> str | None:
+    """Применить план, если наступил его первый день; вернуть имя кассеты.
+
+    Вызывается при планировании дня ДО чтения активного назначения: в день
+    смены месяца план становится обычным пином, и кассета стартует с дня 1.
+    Повторный вызов идемпотентен: план уже снят.
+    """
+    pending = await get_pending_cassette(session)
+    if pending is None:
+        return None
+    file_name, from_date = pending
+    if today < from_date:
+        return None
+    await set_next_cassette(session, file_name)
+    await clear_pending_cassette(session)
+    logger.info("План кассеты %s с %s применён", file_name, from_date)
+    return file_name
+
+
 async def get_edit_intent(session) -> tuple[str | None, str | None]:
     """Намерение правки из /cassette: (имя файла, месяц|день) или (None, None)."""
     from app.models import WatcherState
@@ -528,11 +599,18 @@ async def _plan_and_render(
     петля story -> rounds -> ops -> story).
     """
     payload = base
+    today, anchor_dom = await _anchor_info(session, day_index)
+    # План из /panel сильнее текущего пина, но только со своего первого дня:
+    # до смены месяца доигрывает назначенная кассета, в первый день — новая
+    # с дня 1. Сбой плана не должен ронять день — играем как без него.
+    try:
+        await promote_pending_cassette(session, today)
+    except Exception:
+        logger.warning("План кассеты не применён — играем текущим назначением", exc_info=True)
     try:
         selected = await get_next_cassette(session)
     except Exception:
         selected = None
-    today, anchor_dom = await _anchor_info(session, day_index)
     library = _read_library(_library_dir)
     pinned = _named_cassette(library, selected) if selected else None
     if pinned is not None and today.day > len(pinned.days):

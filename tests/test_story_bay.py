@@ -22,9 +22,13 @@ from app.story import bay
 from app.story import editor as ed
 from app.story.bay import (
     active_cassette,
+    clear_pending_cassette,
     get_next_cassette,
+    get_pending_cassette,
     install_bay,
+    promote_pending_cassette,
     set_next_cassette,
+    set_pending_cassette,
     uninstall_bay,
 )
 
@@ -291,6 +295,49 @@ async def test_plan_day_clears_exhausted_pin(session, tmp_path) -> None:
         uninstall_bay()
 
 
+async def test_pending_cassette_starts_on_first_of_next_month(
+    session, tmp_path
+) -> None:
+    """План ждёт смены месяца: май доигрывает, 1 июня стартует новая с дня 1."""
+    _write_cassette(tmp_path, "may.json", "2026-05", 31, "may-kasseta")
+    _write_cassette(tmp_path, "jun.json", "2026-06", 30, "jun-kasseta")
+    await set_next_cassette(session, "may.json")
+    await set_pending_cassette(session, "jun.json", date(2026, 6, 1))
+    assert install_bay(tmp_path) is True
+    try:
+        # День 27 при якоре 5 мая — это 31 мая: план ещё спит.
+        may = await _plan_day(session, 27, entropy="100:deadbeef")
+        assert may["chapter_title"] == "Глава 31"
+        assert await get_next_cassette(session) == "may.json"
+        assert await get_pending_cassette(session) == ("jun.json", date(2026, 6, 1))
+        # День 28 — 1 июня: план применён, кассета играет с первого дня.
+        jun = await _plan_day(session, 28, entropy="100:deadbeef")
+        assert jun["chapter_title"] == "Глава 1"
+        assert await get_next_cassette(session) == "jun.json"
+        assert await get_pending_cassette(session) is None
+    finally:
+        uninstall_bay()
+
+
+async def test_pending_cassette_catches_up_after_missed_first_day(
+    session, tmp_path
+) -> None:
+    """Первый день пропущен — план применяется на первом же рендере после."""
+    _write_cassette(tmp_path, "may.json", "2026-05", 31, "may-kasseta")
+    _write_cassette(tmp_path, "jun.json", "2026-06", 30, "jun-kasseta")
+    await set_next_cassette(session, "may.json")
+    await set_pending_cassette(session, "jun.json", date(2026, 6, 1))
+    assert install_bay(tmp_path) is True
+    try:
+        # День 29 — 2 июня: план применяется, кассета идёт с текущего дня.
+        jun = await _plan_day(session, 29, entropy="100:deadbeef")
+        assert jun["chapter_title"] == "Глава 2"
+        assert await get_next_cassette(session) == "jun.json"
+        assert await get_pending_cassette(session) is None
+    finally:
+        uninstall_bay()
+
+
 async def test_dilemma_reaches_round_column(session, tmp_path, monkeypatch) -> None:
     """Полный мост «кассета → payload → колонка раунда» для блока дилеммы.
 
@@ -345,6 +392,40 @@ async def test_next_cassette_roundtrip(session) -> None:
     assert await get_next_cassette(session) == "jun.json"
     await set_next_cassette(session, None)
     assert await get_next_cassette(session) is None
+
+
+async def test_pending_cassette_roundtrip(session) -> None:
+    assert await get_pending_cassette(session) is None
+    await set_pending_cassette(session, "jun.json", date(2026, 6, 1))
+    assert await get_pending_cassette(session) == ("jun.json", date(2026, 6, 1))
+    await set_pending_cassette(session, "jul.json", date(2026, 7, 1))
+    assert await get_pending_cassette(session) == ("jul.json", date(2026, 7, 1))
+    await clear_pending_cassette(session)
+    assert await get_pending_cassette(session) is None
+
+
+async def test_pending_cassette_ignores_broken_json(session) -> None:
+    """Битая запись плана не роняет пульт: плана просто нет."""
+    from app.core.registry import STORY_CASSETTE_PENDING_KEY
+    from app.models import WatcherState
+
+    session.add(WatcherState(key=STORY_CASSETTE_PENDING_KEY, value="{не json"))
+    await session.commit()
+    assert await get_pending_cassette(session) is None
+
+
+async def test_promote_pending_cassette_only_from_its_day(session) -> None:
+    """До первого числа план спит; в свой день становится обычным пином."""
+    await set_next_cassette(session, "may.json")
+    await set_pending_cassette(session, "jun.json", date(2026, 6, 1))
+    assert await promote_pending_cassette(session, date(2026, 5, 31)) is None
+    assert await get_next_cassette(session) == "may.json"
+    assert await get_pending_cassette(session) == ("jun.json", date(2026, 6, 1))
+    assert await promote_pending_cassette(session, date(2026, 6, 1)) == "jun.json"
+    assert await get_next_cassette(session) == "jun.json"
+    assert await get_pending_cassette(session) is None
+    # Повторный вызов идемпотентен: плана уже нет.
+    assert await promote_pending_cassette(session, date(2026, 6, 2)) is None
 
 
 async def test_engine_day_date_uses_run_anchor(session) -> None:

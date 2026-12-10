@@ -21,7 +21,13 @@ import app.ton_pay as ton_pay_mod
 from app.config import settings
 from app.db import SessionLocal
 from app.handlers.admin import cmd_finalize
-from app.handlers.panel import _cassette_menu_text, cmd_panel, on_panel_action
+from app.handlers.panel import (
+    _cassette_keyboard,
+    _cassette_menu_text,
+    cmd_panel,
+    on_cassette_action,
+    on_panel_action,
+)
 from app.handlers.player import on_menu
 from app.handlers.wallet import _fund_text, _top_text, cmd_fund
 from app.models import (
@@ -41,7 +47,7 @@ from app.models import (
     WinRule,
 )
 from app.ops import money_mode_enabled, set_money_mode
-from app.story.bay import LibraryEntry
+from app.story.bay import LibraryEntry, get_pending_cassette, set_pending_cassette
 from app.story.bay import list_cassettes as real_list_cassettes
 from app.ton_utils import to_nano
 
@@ -464,6 +470,103 @@ async def test_panel_cassette_menu_marks_assigned(monkeypatch) -> None:
     assert "🟢 назначена" in text
     assert "Следующая:" in text
     assert "Покрытие месяцев:" in text
+
+
+async def test_panel_cassette_menu_shows_pending_plan(monkeypatch, session) -> None:
+    """План виден отдельной строкой и меткой у кассеты, активный пин не трогается."""
+    entry = next(
+        item
+        for item in real_list_cassettes()
+        if item.file_name == "rat-last-feast-2026-10.json"
+    )
+    assert entry.cassette is not None
+    monkeypatch.setattr(panel_mod, "list_cassettes", lambda: [entry])
+    monkeypatch.setattr(panel_mod, "get_next_cassette", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        panel_mod,
+        "_cassette_today",
+        AsyncMock(return_value=date(2026, 5, 31)),
+    )
+    await set_pending_cassette(session, entry.file_name, date(2026, 6, 1))
+
+    text = await _cassette_menu_text(session)
+    assert "⏭ С 01.06:" in text
+    assert entry.cassette.title in text
+    assert "применится само в первый день игрового месяца" in text
+    assert "⏭ план с 01.06" in text
+
+    # Кассета из плана пропала из библиотеки — план не прячется, а предупреждает.
+    await set_pending_cassette(session, "ghost.json", date(2026, 6, 1))
+    text = await _cassette_menu_text(session)
+    assert "⏭ С 01.06: <b>ghost.json</b> · ⚠️ нет в библиотеке" in text
+
+
+async def test_panel_cassette_keyboard_marks_and_cancels_plan(monkeypatch) -> None:
+    entry = next(
+        item
+        for item in real_list_cassettes()
+        if item.file_name == "rat-last-feast-2026-10.json"
+    )
+    monkeypatch.setattr(panel_mod, "list_cassettes", lambda: [entry])
+    async with SessionLocal() as session:
+        await set_pending_cassette(session, entry.file_name, date(2026, 6, 1))
+
+    keyboard = await _cassette_keyboard()
+    buttons = [button for row in keyboard.inline_keyboard for button in row]
+    plan = next(
+        button
+        for button in buttons
+        if button.callback_data == f"cassette:later:{entry.file_name}"
+    )
+    assert plan.text == "⏭ 1-го"
+    title = next(
+        button
+        for button in buttons
+        if button.callback_data == f"cassette:set:{entry.file_name}"
+    )
+    assert title.text.startswith("⏭ ")
+    off = next(
+        button for button in buttons if button.callback_data == "cassette:lateroff"
+    )
+    assert off.text == "❌ Снять план"
+
+
+async def test_panel_cassette_plan_buttons(monkeypatch) -> None:
+    """Колбэки плана: постановка на первое число и снятие без активного пина."""
+    monkeypatch.setattr(settings, "admin_ids", str(ADMIN_ID))
+    entry = next(
+        item
+        for item in real_list_cassettes()
+        if item.file_name == "rat-last-feast-2026-10.json"
+    )
+    assert entry.cassette is not None
+    monkeypatch.setattr(panel_mod, "list_cassettes", lambda: [entry])
+    monkeypatch.setattr(
+        panel_mod,
+        "_cassette_today",
+        AsyncMock(return_value=date(2026, 5, 31)),
+    )
+
+    cb = _panel_callback(f"cassette:later:{entry.file_name}")
+    await on_cassette_action(cb)
+    cb.message.edit_text.assert_awaited_once()
+    assert cb.answer.await_args.args[0].startswith("В плане:")
+    assert "01.06" in cb.answer.await_args.args[0]
+    edited = cb.message.edit_text.await_args.args[0]
+    assert "⏭ С 01.06:" in edited
+    async with SessionLocal() as session:
+        assert await get_pending_cassette(session) == (
+            entry.file_name,
+            date(2026, 6, 1),
+        )
+
+    cb = _panel_callback("cassette:lateroff")
+    await on_cassette_action(cb)
+    cb.answer.assert_awaited_with("План снят.")
+    edited = cb.message.edit_text.await_args.args[0]
+    assert "⏭ С" not in edited
+    async with SessionLocal() as session:
+        assert await get_pending_cassette(session) is None
 
 
 def _fake_cassette(title: str, days: int) -> SimpleNamespace:

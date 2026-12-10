@@ -32,14 +32,17 @@ from app.story.bay import (
     LibraryEntry,
     active_cassette_name,
     clear_edit_intent,
+    clear_pending_cassette,
     default_cassettes_dir,
     engine_day_date,
     get_edit_intent,
     get_next_cassette,
+    get_pending_cassette,
     list_cassettes,
     missing_cassette_months,
     set_edit_intent,
     set_next_cassette,
+    set_pending_cassette,
     today_road,
 )
 from app.story.editor import (
@@ -772,6 +775,13 @@ async def _cassette_today(session) -> date:
         return datetime.now(UTC).date()
 
 
+def _next_month_first(today: date) -> date:
+    """Первый день следующего игрового месяца — дата плана «⏭ 1-го»."""
+    if today.month == 12:
+        return date(today.year + 1, 1, 1)
+    return date(today.year, today.month + 1, 1)
+
+
 def _pin_line(
     today: date, next_name: str | None, entries: list[LibraryEntry]
 ) -> str:
@@ -815,6 +825,7 @@ async def _cassette_menu_text(session) -> str:
     today = datetime.now(UTC).date()
     cassette_today = await _cassette_today(session)
     next_name = await get_next_cassette(session)
+    pending = await get_pending_cassette(session)
     active_name = active_cassette_name(cassette_today, selected=next_name)
     entries = list_cassettes()
     lines = [
@@ -829,6 +840,22 @@ async def _cassette_menu_text(session) -> str:
             f"⏳ Движок на дате {cassette_today:%d.%m} (календарь {today:%d.%m}) — "
             "день плёнки идёт от якоря забега."
         )
+    if pending is not None:
+        pending_name, pending_from = pending
+        pending_entry = next(
+            (item for item in entries if item.file_name == pending_name), None
+        )
+        if pending_entry is None or pending_entry.cassette is None:
+            lines.append(
+                f"⏭ С {pending_from:%d.%m}: <b>{html_escape(pending_name)}</b> · "
+                "⚠️ нет в библиотеке"
+            )
+        else:
+            lines.append(
+                f"⏭ С {pending_from:%d.%m}: "
+                f"<b>{html_escape(pending_entry.cassette.title)}</b> — "
+                "применится само в первый день игрового месяца."
+            )
     lines.append(_coverage_line(today))
     if not entries:
         lines.append("Библиотека пуста: валидных кассет в каталоге нет.")
@@ -843,6 +870,8 @@ async def _cassette_menu_text(session) -> str:
         marks = []
         if entry.file_name == next_name:
             marks.append("🟢 назначена")
+        if pending is not None and entry.file_name == pending[0]:
+            marks.append(f"⏭ план с {pending[1]:%d.%m}")
         if entry.file_name == active_name:
             marks.append("▶ играется")
         flags = " · " + " · ".join(marks) if marks else ""
@@ -874,7 +903,9 @@ async def _cassette_menu_text(session) -> str:
         "с меткой текущего месяца или подходящая по числу дней. Месяц в файле — "
         "только метка, календарь не проверяется. Пин снимается сам, когда у "
         "плёнки кончаются дни в текущем месяце; на новом месяце кассета "
-        "начинается с первого дня, а дни сверх длины месяца не играют."
+        "начинается с первого дня, а дни сверх длины месяца не играют.\n"
+        "⏭ 1-го — план: кассета станет следующей сама в первый день нового "
+        "игрового месяца, текущая доиграет до смены."
     )
     return "\n".join(lines)
 
@@ -883,16 +914,22 @@ async def _cassette_keyboard() -> InlineKeyboardMarkup:
     """Кнопки назначения «следующей» кассеты и входа в её «Редактор плёнки»."""
     async with SessionLocal() as session:
         next_name = await get_next_cassette(session)
+        pending = await get_pending_cassette(session)
     rows = []
     for entry in list_cassettes():
         if entry.cassette is None:
             continue
         mark = "🟢 " if entry.file_name == next_name else ""
+        plan_mark = "⏭ " if pending is not None and entry.file_name == pending[0] else ""
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"{mark}{entry.cassette.title}",
+                    text=f"{mark}{plan_mark}{entry.cassette.title}",
                     callback_data=f"cassette:set:{entry.file_name}",
+                ),
+                InlineKeyboardButton(
+                    text="⏭ 1-го",
+                    callback_data=f"cassette:later:{entry.file_name}",
                 ),
                 InlineKeyboardButton(
                     text="🎞",
@@ -903,6 +940,10 @@ async def _cassette_keyboard() -> InlineKeyboardMarkup:
                     callback_data=f"cassette:del:{entry.file_name}",
                 ),
             ]
+        )
+    if pending is not None:
+        rows.append(
+            [InlineKeyboardButton(text="❌ Снять план", callback_data="cassette:lateroff")]
         )
     if next_name:
         rows.append(
@@ -1217,6 +1258,40 @@ async def _cassette_clear_next(callback: CallbackQuery) -> None:
     await callback.answer("Назначение снято.")
 
 
+async def _cassette_schedule_next(
+    callback: CallbackQuery, message: Message, file_name: str
+) -> None:
+    """План: кассета станет следующей в первый день нового игрового месяца."""
+    entry = await _cassette_entry_or_alert(callback, file_name)
+    if entry is None:
+        return
+    assert entry.cassette is not None
+    async with SessionLocal() as session:
+        today = await _cassette_today(session)
+        from_date = _next_month_first(today)
+        await set_pending_cassette(session, file_name, from_date)
+        text = await _cassette_menu_text(session)
+    await message.edit_text(
+        text, parse_mode=ParseMode.HTML, reply_markup=await _cassette_keyboard()
+    )
+    await callback.answer(
+        f"В плане: «{entry.cassette.title}» с {from_date:%d.%m}, с первого дня."
+    )
+
+
+async def _cassette_clear_pending(
+    callback: CallbackQuery, message: Message
+) -> None:
+    """Снять план; активное назначение не трогается."""
+    async with SessionLocal() as session:
+        await clear_pending_cassette(session)
+        text = await _cassette_menu_text(session)
+    await message.edit_text(
+        text, parse_mode=ParseMode.HTML, reply_markup=await _cassette_keyboard()
+    )
+    await callback.answer("План снят.")
+
+
 async def _cassette_show_scene(
     callback: CallbackQuery, message: Message, file_name: str
 ) -> bool:
@@ -1515,6 +1590,14 @@ async def on_cassette_action(callback: CallbackQuery) -> None:
         # состояние, а не ошибка.
         if message is None:
             await callback.answer("Кнопка устарела — открой панель заново.", show_alert=True)
+            return
+        # План на первое число: ставится и снимается отдельно от активного
+        # назначения, поэтому у обеих кнопок свой ответ и перерисовка меню.
+        if op == "later":
+            await _cassette_schedule_next(callback, message, file_name)
+            return
+        if op == "lateroff":
+            await _cassette_clear_pending(callback, message)
             return
         # Ветки ниже либо правят сообщение и получают ответ «Готово», либо
         # уже ответили алертом сами (False) — тогда второй answer не шлём.
